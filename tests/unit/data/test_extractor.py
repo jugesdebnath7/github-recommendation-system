@@ -1,682 +1,632 @@
 # test/unit/data/test_extractor.py
 
-from unittest.mock import MagicMock, call
+
+"""Tests for GitHub repository and user database extractors."""
+
+from collections.abc import Iterator
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import (
+    MetaData,
+    Table,
+    Column,
+    Integer,
+    String,
+    create_engine,
+    insert,
+)
+from sqlalchemy.exc import SQLAlchemyError
 
 from github_recommender.core.exceptions import TableNotFoundError
-from github_recommender.data import extractor as extractor_module
 from github_recommender.data.extractor import (
+    DEFAULT_BATCH_SIZE,
     BaseExtractor,
     RepositoryExtractor,
     UserExtractor,
 )
 
 
-# =========================================================
-# Fixtures
-# =========================================================
+@pytest.fixture
+def engine():
+    """Create an in-memory SQLite engine."""
+    database_engine = create_engine("sqlite:///:memory:")
+
+    yield database_engine
+
+    database_engine.dispose()
 
 
 @pytest.fixture
-def mock_connection():
-    """Create a mocked database connection."""
-
-    connection = MagicMock()
-    connection.engine = MagicMock()
-
-    return connection
+def connection(engine):
+    """Provide a lightweight database connection manager."""
+    return SimpleNamespace(engine=engine)
 
 
 @pytest.fixture
-def mock_inspector(monkeypatch):
-    """Mock SQLAlchemy inspector."""
+def sample_table(engine):
+    """Create a sample table containing five records."""
+    metadata = MetaData()
 
-    inspector = MagicMock()
-
-    monkeypatch.setattr(
-        extractor_module,
-        "inspect",
-        MagicMock(return_value=inspector),
-    )
-
-    return inspector
-
-
-@pytest.fixture
-def base_extractor(mock_connection, mock_inspector):
-    """Create BaseExtractor with mocked dependencies."""
-
-    return BaseExtractor(mock_connection)
-
-
-@pytest.fixture
-def mock_execution(base_extractor):
-    """Configure mocked SQLAlchemy query execution."""
-
-    db_connection = MagicMock()
-    engine_connection = MagicMock()
-
-    db_connection.__enter__.return_value = engine_connection
-    db_connection.__exit__.return_value = None
-
-    base_extractor._connection.engine.connect.return_value = (
-        db_connection
-    )
-
-    return db_connection, engine_connection
-
-
-# =========================================================
-# BaseExtractor initialization
-# =========================================================
-
-
-def test_base_extractor_initialization(
-    mock_connection,
-    mock_inspector,
-):
-    """Test BaseExtractor initialization."""
-
-    result = BaseExtractor(mock_connection)
-
-    assert result._connection is mock_connection
-    assert result._metadata is not None
-
-
-# =========================================================
-# _get_table tests
-# =========================================================
-
-
-def test_get_table_success(
-    base_extractor,
-    mock_inspector,
-    monkeypatch,
-):
-    """Test retrieving a table from the requested schema."""
-
-    mock_inspector.has_table.return_value = True
-
-    mock_table = MagicMock()
-
-    table_factory = MagicMock(return_value=mock_table)
-
-    monkeypatch.setattr(
-        extractor_module,
-        "Table",
-        table_factory,
-    )
-
-    result = base_extractor._get_table(
-        "curated",
+    table = Table(
         "repositories",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("name", String(100), nullable=False),
     )
 
-    assert result is mock_table
+    metadata.create_all(engine)
 
-    mock_inspector.has_table.assert_called_once_with(
-        "repositories",
-        schema="curated",
-    )
-
-    table_factory.assert_called_once_with(
-        "repositories",
-        base_extractor._metadata,
-        schema="curated",
-        autoload_with=base_extractor._connection.engine,
-        extend_existing=True,
-    )
-
-
-def test_get_table_staging_schema(
-    base_extractor,
-    mock_inspector,
-    monkeypatch,
-):
-    """Test retrieving a table from staging schema."""
-
-    mock_inspector.has_table.return_value = True
-
-    table_factory = MagicMock()
-
-    monkeypatch.setattr(
-        extractor_module,
-        "Table",
-        table_factory,
-    )
-
-    base_extractor._get_table(
-        "staging",
-        "repositories",
-    )
-
-    mock_inspector.has_table.assert_called_once_with(
-        "repositories",
-        schema="staging",
-    )
-
-    assert table_factory.call_args.kwargs["schema"] == "staging"
-
-
-def test_get_table_curated_schema(
-    base_extractor,
-    mock_inspector,
-    monkeypatch,
-):
-    """Test retrieving a table from curated schema."""
-
-    mock_inspector.has_table.return_value = True
-
-    table_factory = MagicMock()
-
-    monkeypatch.setattr(
-        extractor_module,
-        "Table",
-        table_factory,
-    )
-
-    base_extractor._get_table(
-        "curated",
-        "repositories",
-    )
-
-    mock_inspector.has_table.assert_called_once_with(
-        "repositories",
-        schema="curated",
-    )
-
-    assert table_factory.call_args.kwargs["schema"] == "curated"
-
-
-def test_get_table_not_found(
-    base_extractor,
-    mock_inspector,
-    monkeypatch,
-):
-    """Test missing table raises TableNotFoundError."""
-
-    mock_inspector.has_table.return_value = False
-
-    table_factory = MagicMock()
-
-    monkeypatch.setattr(
-        extractor_module,
-        "Table",
-        table_factory,
-    )
-
-    with pytest.raises(TableNotFoundError) as exc_info:
-        base_extractor._get_table(
-            "curated",
-            "repositories",
+    with engine.begin() as database_connection:
+        database_connection.execute(
+            insert(table),
+            [
+                {"id": 1, "name": "repo-1"},
+                {"id": 2, "name": "repo-2"},
+                {"id": 3, "name": "repo-3"},
+                {"id": 4, "name": "repo-4"},
+                {"id": 5, "name": "repo-5"},
+            ],
         )
 
-    assert exc_info.value.code == "Table_Not_Found"
-
-    assert exc_info.value.details == {
-        "table_name": "repositories",
-        "schema": "curated",
-    }
-
-    table_factory.assert_not_called()
+    return table
 
 
-# =========================================================
-# extract_table tests
-# =========================================================
-
-
-def test_extract_table_success(
-    base_extractor,
-    mock_execution,
-    monkeypatch,
-):
-    """Test successful table extraction."""
-
-    _, engine_connection = mock_execution
-
-    mock_table = MagicMock()
-    mock_query = MagicMock()
-
-    monkeypatch.setattr(
-        base_extractor,
-        "_get_table",
-        MagicMock(return_value=mock_table),
+@pytest.fixture
+def extractor(connection, sample_table):
+    """Create a base extractor for the sample table."""
+    return BaseExtractor(
+        connection=connection,
+        tables=["repositories"],
+        batch_size=2,
     )
 
-    monkeypatch.setattr(
-        extractor_module,
-        "select",
-        MagicMock(return_value=mock_query),
-    )
 
-    expected_records = [
-        {"id": 1, "name": "repository-one"},
-        {"id": 2, "name": "repository-two"},
-    ]
-
-    engine_connection.execute.return_value.mappings.return_value = (
-        expected_records
-    )
-
-    result = base_extractor.extract_table(
-        "curated",
-        "repositories",
-    )
-
-    assert result == expected_records
-
-    base_extractor._get_table.assert_called_once_with(
-        "curated",
-        "repositories",
-    )
-
-    engine_connection.execute.assert_called_once_with(mock_query)
+# ------------------------------------------------------------------
+# Initialization
+# ------------------------------------------------------------------
 
 
-def test_extract_table_empty(
-    base_extractor,
-    mock_execution,
-    monkeypatch,
-):
-    """Test extracting an empty table."""
+class TestBaseExtractorInitialization:
+    """Tests for BaseExtractor initialization."""
 
-    _, engine_connection = mock_execution
-
-    monkeypatch.setattr(
-        base_extractor,
-        "_get_table",
-        MagicMock(return_value=MagicMock()),
-    )
-
-    monkeypatch.setattr(
-        extractor_module,
-        "select",
-        MagicMock(return_value=MagicMock()),
-    )
-
-    engine_connection.execute.return_value.mappings.return_value = []
-
-    result = base_extractor.extract_table(
-        "curated",
-        "repositories",
-    )
-
-    assert result == []
-
-
-def test_extract_table_missing_table(
-    base_extractor,
-    monkeypatch,
-):
-    """Test missing table exception propagation."""
-
-    monkeypatch.setattr(
-        base_extractor,
-        "_get_table",
-        MagicMock(
-            side_effect=TableNotFoundError(
-                "Table not found",
-                details={
-                    "schema": "curated",
-                    "table_name": "repositories",
-                },
-            ),
-        ),
-    )
-
-    with pytest.raises(TableNotFoundError):
-        base_extractor.extract_table(
-            "curated",
-            "repositories",
-        )
-
-
-def test_extract_table_database_error(
-    base_extractor,
-    mock_execution,
-    monkeypatch,
-):
-    """Test unexpected database errors propagate."""
-
-    _, engine_connection = mock_execution
-
-    monkeypatch.setattr(
-        base_extractor,
-        "_get_table",
-        MagicMock(return_value=MagicMock()),
-    )
-
-    monkeypatch.setattr(
-        extractor_module,
-        "select",
-        MagicMock(return_value=MagicMock()),
-    )
-
-    engine_connection.execute.side_effect = RuntimeError(
-        "Database connection failed"
-    )
-
-    with pytest.raises(
-        RuntimeError,
-        match="Database connection failed",
+    def test_initializes_with_valid_configuration(
+        self,
+        connection,
     ):
-        base_extractor.extract_table(
-            "curated",
-            "repositories",
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=["repositories", "users"],
+            batch_size=500,
         )
 
+        assert extractor._connection is connection
+        assert extractor._tables == frozenset(
+            {"repositories", "users"}
+        )
+        assert extractor._batch_size == 500
 
-# =========================================================
-# RepositoryExtractor tests
-# =========================================================
+    def test_uses_default_batch_size(self, connection):
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=["repositories"],
+        )
 
+        assert extractor._batch_size == DEFAULT_BATCH_SIZE
 
-def test_repository_extractor_success(
-    mock_connection,
-    monkeypatch,
-):
-    """Test extracting all repository tables."""
+    def test_accepts_empty_table_configuration(self, connection):
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=[],
+        )
 
-    monkeypatch.setattr(
-        extractor_module,
-        "REPOSITORY_MODEL",
-        {
-            "repository",
-            "repository_languages",
-            "repository_topics",
-        },
+        assert extractor._tables == frozenset()
+
+    @pytest.mark.parametrize(
+        "batch_size",
+        [0, -1, -100, True, False, 1.5, "100", None],
     )
+    def test_rejects_invalid_batch_size(
+        self,
+        connection,
+        batch_size,
+    ):
+        with pytest.raises(
+            ValueError,
+            match="batch_size must be a positive integer",
+        ):
+            BaseExtractor(
+                connection=connection,
+                tables=["repositories"],
+                batch_size=batch_size,
+            )
 
-    repository_extractor = RepositoryExtractor(mock_connection)
-
-    repository_extractor.extract_table = MagicMock(
-        side_effect=[
-            [{"id": 1}],
-            [{"id": 2}],
-            [{"id": 3}],
-        ]
+    @pytest.mark.parametrize(
+        "tables",
+        [
+            [""],
+            ["   "],
+            [None],
+            [123],
+        ],
     )
+    def test_rejects_invalid_table_names(
+        self,
+        connection,
+        tables,
+    ):
+        with pytest.raises(
+            ValueError,
+            match="Table names must be non-empty strings",
+        ):
+            BaseExtractor(
+                connection=connection,
+                tables=tables,
+            )
 
-    result = repository_extractor.extract_repository_tables(
-        schema="curated",
+
+# ------------------------------------------------------------------
+# Batch-size validation
+# ------------------------------------------------------------------
+
+
+class TestBatchSizeValidation:
+    """Tests for batch-size validation."""
+
+    @pytest.mark.parametrize(
+        "batch_size",
+        [1, 10, 100, 1000],
     )
+    def test_accepts_positive_batch_sizes(self, batch_size):
+        BaseExtractor._validate_batch_size(batch_size)
 
-    assert result == {
-        "repository": [{"id": 3}],
-        "repository_languages": [{"id": 1}],
-        "repository_topics": [{"id": 2}],
-    }
-
-    assert repository_extractor.extract_table.call_args_list == [
-        call("curated", "repository_languages"),
-        call("curated", "repository_topics"),
-        call("curated", "repository"),
-    ]
-
-
-def test_repository_extractor_staging_schema(
-    mock_connection,
-    monkeypatch,
-):
-    """Test repository extraction from staging."""
-
-    monkeypatch.setattr(
-        extractor_module,
-        "REPOSITORY_MODEL",
-        {"repository"},
+    @pytest.mark.parametrize(
+        "batch_size",
+        [0, -1, True, False, 1.5, "10"],
     )
-
-    repository_extractor = RepositoryExtractor(mock_connection)
-
-    repository_extractor.extract_table = MagicMock(
-        return_value=[{"id": 1}],
-    )
-
-    result = repository_extractor.extract_repository_tables(
-        schema="staging",
-    )
-
-    assert result == {
-        "repository": [{"id": 1}],
-    }
-
-    repository_extractor.extract_table.assert_called_once_with(
-        "staging",
-        "repository",
-    )
+    def test_rejects_invalid_batch_sizes(self, batch_size):
+        with pytest.raises(
+            ValueError,
+            match="batch_size must be a positive integer",
+        ):
+            BaseExtractor._validate_batch_size(batch_size)
 
 
-def test_repository_extractor_skips_missing_table(
-    mock_connection,
-    monkeypatch,
-):
-    """Test missing repository tables are skipped."""
+# ------------------------------------------------------------------
+# Table reflection
+# ------------------------------------------------------------------
 
-    monkeypatch.setattr(
-        extractor_module,
-        "REPOSITORY_MODEL",
-        {"repository", "repository_topics"},
-    )
 
-    repository_extractor = RepositoryExtractor(mock_connection)
+class TestTableReflection:
+    """Tests for schema-aware table reflection."""
 
-    repository_extractor.extract_table = MagicMock(
-        side_effect=[
-            TableNotFoundError(
-                "Table not found",
-                details={"schema": "curated"},
+    def test_reflects_existing_table(self, extractor):
+        table = extractor._get_table(
+            schema="main",
+            table_name="repositories",
+        )
+
+        assert table.name == "repositories"
+        assert table.schema == "main"
+        assert "id" in table.columns
+        assert "name" in table.columns
+
+    def test_raises_when_table_does_not_exist(self, extractor):
+        with pytest.raises(
+            TableNotFoundError,
+            match="does not exist",
+        ) as exc_info:
+            extractor._get_table(
+                schema="main",
+                table_name="missing_table",
+            )
+
+        assert exc_info.value.details == {
+            "table_name": "missing_table",
+            "schema": "main",
+        }
+
+    
+    def test_raises_when_table_disappears_during_reflection(
+        self,
+        extractor,
+        monkeypatch,
+    ):
+        from sqlalchemy.exc import NoSuchTableError
+
+        from github_recommender.data.extractor import Table
+
+        monkeypatch.setattr(
+            "github_recommender.data.extractor.inspect",
+            lambda engine: SimpleNamespace(
+                has_table=lambda table_name, schema=None: True,
             ),
-            [{"id": 1}],
-        ]
-    )
-
-    result = repository_extractor.extract_repository_tables(
-        schema="curated",
-    )
-
-    assert result == {
-        "repository_topics": [{"id": 1}],
-    }
-
-
-def test_repository_extractor_propagates_unexpected_error(
-    mock_connection,
-    monkeypatch,
-):
-    """Test unexpected errors propagate."""
-
-    monkeypatch.setattr(
-        extractor_module,
-        "REPOSITORY_MODEL",
-        {"repository"},
-    )
-
-    repository_extractor = RepositoryExtractor(mock_connection)
-
-    repository_extractor.extract_table = MagicMock(
-        side_effect=RuntimeError("Database failure"),
-    )
-
-    with pytest.raises(RuntimeError, match="Database failure"):
-        repository_extractor.extract_repository_tables(
-            schema="curated",
         )
 
+        def raise_no_such_table(*args, **kwargs):
+            raise NoSuchTableError("repositories")
 
-# =========================================================
-# UserExtractor tests
-# =========================================================
-
-
-def test_user_extractor_success(
-    mock_connection,
-    monkeypatch,
-):
-    """Test extracting all user tables."""
-
-    monkeypatch.setattr(
-        extractor_module,
-        "USER_MODEL",
-        {
-            "users",
-            "followers",
-            "following",
-        },
-    )
-
-    user_extractor = UserExtractor(mock_connection)
-
-    user_extractor.extract_table = MagicMock(
-        side_effect=[
-            [{"id": 1}],
-            [{"id": 2}],
-            [{"id": 3}],
-        ]
-    )
-
-    result = user_extractor.extract_user_tables(
-        schema="curated",
-    )
-
-    assert result == {
-        "followers": [{"id": 1}],
-        "following": [{"id": 2}],
-        "users": [{"id": 3}],
-    }
-
-    assert user_extractor.extract_table.call_args_list == [
-        call("curated", "followers"),
-        call("curated", "following"),
-        call("curated", "users"),
-    ]
-
-
-def test_user_extractor_staging_schema(
-    mock_connection,
-    monkeypatch,
-):
-    """Test user extraction from staging."""
-
-    monkeypatch.setattr(
-        extractor_module,
-        "USER_MODEL",
-        {"users"},
-    )
-
-    user_extractor = UserExtractor(mock_connection)
-
-    user_extractor.extract_table = MagicMock(
-        return_value=[{"id": 1}],
-    )
-
-    result = user_extractor.extract_user_tables(
-        schema="staging",
-    )
-
-    assert result == {
-        "users": [{"id": 1}],
-    }
-
-    user_extractor.extract_table.assert_called_once_with(
-        "staging",
-        "users",
-    )
-
-
-def test_user_extractor_skips_missing_table(
-    mock_connection,
-    monkeypatch,
-):
-    """Test missing user tables are skipped."""
-
-    monkeypatch.setattr(
-        extractor_module,
-        "USER_MODEL",
-        {"users", "followers"},
-    )
-
-    user_extractor = UserExtractor(mock_connection)
-
-    user_extractor.extract_table = MagicMock(
-        side_effect=[
-            TableNotFoundError("Table not found"),
-            [{"id": 1}],
-        ]
-    )
-
-    result = user_extractor.extract_user_tables(
-        schema="curated",
-    )
-
-    assert result == {
-        "users": [{"id": 1}],
-    }
-
-
-def test_user_extractor_propagates_unexpected_error(
-    mock_connection,
-    monkeypatch,
-):
-    """Test unexpected user extraction errors propagate."""
-
-    monkeypatch.setattr(
-        extractor_module,
-        "USER_MODEL",
-        {"users"},
-    )
-
-    user_extractor = UserExtractor(mock_connection)
-
-    user_extractor.extract_table = MagicMock(
-        side_effect=RuntimeError("Database failure"),
-    )
-
-    with pytest.raises(RuntimeError, match="Database failure"):
-        user_extractor.extract_user_tables(
-            schema="curated",
+        monkeypatch.setattr(
+            Table,
+            "__new__",
+            staticmethod(raise_no_such_table),
         )
 
+        with pytest.raises(
+            TableNotFoundError,
+            match="does not exist",
+        ) as exc_info:
+            extractor._get_table(
+                schema="main",
+                table_name="repositories",
+            )
 
-def test_same_table_exists_only_in_staging(
-    base_extractor,
-    mock_inspector,
-    monkeypatch,
-):
-    """Verify table lookup respects the requested schema."""
+        assert exc_info.value.details == {
+            "table_name": "repositories",
+            "schema": "main",
+        }
 
-    mock_inspector.has_table.side_effect = (
-        lambda table_name, schema=None: schema == "staging"
-    )
 
-    monkeypatch.setattr(
-        extractor_module,
-        "Table",
-        MagicMock(return_value=MagicMock()),
-    )
 
-    # The table exists in staging.
-    result = base_extractor._get_table(
-        "staging",
-        "repositories",
-    )
+# ------------------------------------------------------------------
+# Extraction
+# ------------------------------------------------------------------
 
-    assert result is not None
 
-    # The same table does not exist in curated.
-    with pytest.raises(TableNotFoundError) as exc_info:
-        base_extractor._get_table(
-            "curated",
+class TestExtraction:
+    """Tests for database record extraction."""
+
+    def test_extracts_all_records(self, extractor):
+        result = extractor.extract(schema="main")
+
+        assert "repositories" in result
+        assert len(result["repositories"]) == 5
+
+        assert result["repositories"] == [
+            {"id": 1, "name": "repo-1"},
+            {"id": 2, "name": "repo-2"},
+            {"id": 3, "name": "repo-3"},
+            {"id": 4, "name": "repo-4"},
+            {"id": 5, "name": "repo-5"},
+        ]
+
+    def test_extracts_records_in_multiple_batches(
+        self,
+        extractor,
+    ):
+        result = extractor.extract(schema="main")
+
+        # Five records with batch size two require three batches.
+        assert len(result["repositories"]) == 5
+
+    def test_extracts_records_with_runtime_batch_size_override(
+        self,
+        extractor,
+    ):
+        result = extractor.extract(
+            schema="main",
+            batch_size=3,
+        )
+
+        assert len(result["repositories"]) == 5
+
+    def test_uses_instance_batch_size_when_override_is_none(
+        self,
+        extractor,
+    ):
+        result = extractor.extract(
+            schema="main",
+            batch_size=None,
+        )
+
+        assert len(result["repositories"]) == 5
+
+    def test_extracts_empty_table(self, connection, engine):
+        metadata = MetaData()
+
+        Table(
+            "empty_repositories",
+            metadata,
+            Column("id", Integer, primary_key=True),
+            Column("name", String(100)),
+        )
+
+        metadata.create_all(engine)
+
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=["empty_repositories"],
+            batch_size=2,
+        )
+
+        result = extractor.extract(schema="main")
+
+        assert result == {
+            "empty_repositories": [],
+        }
+
+    def test_extracts_multiple_tables(self, connection, engine):
+        metadata = MetaData()
+
+        repositories = Table(
             "repositories",
+            metadata,
+            Column("id", Integer, primary_key=True),
+            Column("name", String(100)),
         )
 
-    assert exc_info.value.details == {
-        "table_name": "repositories",
-        "schema": "curated",
-    }
+        users = Table(
+            "users",
+            metadata,
+            Column("id", Integer, primary_key=True),
+            Column("username", String(100)),
+        )
 
-    assert mock_inspector.has_table.call_args_list == [
-        call("repositories", schema="staging"),
-        call("repositories", schema="curated"),
-    ]
+        metadata.create_all(engine)
+
+        with engine.begin() as database_connection:
+            database_connection.execute(
+                insert(repositories),
+                [{"id": 1, "name": "repo-1"}],
+            )
+
+            database_connection.execute(
+                insert(users),
+                [{"id": 1, "username": "user-1"}],
+            )
+
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=["repositories", "users"],
+            batch_size=10,
+        )
+
+        result = extractor.extract(schema="main")
+
+        assert result == {
+            "repositories": [
+                {"id": 1, "name": "repo-1"},
+            ],
+            "users": [
+                {"id": 1, "username": "user-1"},
+            ],
+        }
+
+    def test_returns_empty_dictionary_for_no_tables(
+        self,
+        connection,
+    ):
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=[],
+        )
+
+        assert extractor.extract(schema="main") == {}
+
+
+# ------------------------------------------------------------------
+# Extraction validation
+# ------------------------------------------------------------------
+
+
+class TestExtractionValidation:
+    """Tests for extract() argument validation."""
+
+    @pytest.mark.parametrize(
+        "schema",
+        ["", "   ", None, 123],
+    )
+    def test_rejects_invalid_schema(
+        self,
+        extractor,
+        schema,
+    ):
+        with pytest.raises(
+            ValueError,
+            match="schema must be a non-empty string",
+        ):
+            extractor.extract(schema=schema)
+
+    @pytest.mark.parametrize(
+        "batch_size",
+        [0, -1, True, False, 1.5, "10"],
+    )
+    def test_rejects_invalid_runtime_batch_size(
+        self,
+        extractor,
+        batch_size,
+    ):
+        with pytest.raises(
+            ValueError,
+            match="batch_size must be a positive integer",
+        ):
+            extractor.extract(
+                schema="main",
+                batch_size=batch_size,
+            )
+
+
+# ------------------------------------------------------------------
+# Error handling
+# ------------------------------------------------------------------
+
+
+class TestExtractionErrorHandling:
+    """Tests for database and extraction failures."""
+
+    def test_propagates_missing_table_error(
+        self,
+        connection,
+    ):
+        extractor = BaseExtractor(
+            connection=connection,
+            tables=["missing_table"],
+        )
+
+        with pytest.raises(TableNotFoundError):
+            extractor.extract(schema="main")
+
+    def test_propagates_sqlalchemy_errors(
+        self,
+        extractor,
+        monkeypatch,
+    ):
+        def raise_database_error(*args, **kwargs):
+            raise SQLAlchemyError("Database failure")
+
+        monkeypatch.setattr(
+            extractor,
+            "_extract_table",
+            raise_database_error,
+        )
+
+        with pytest.raises(
+            SQLAlchemyError,
+            match="Database failure",
+        ):
+            extractor.extract(schema="main")
+
+
+# ------------------------------------------------------------------
+# Batch iteration and resource cleanup
+# ------------------------------------------------------------------
+
+
+class TestBatchIteration:
+    """Tests for result fetching and cleanup."""
+
+    def test_fetches_records_in_batches(self, extractor):
+        table = extractor._get_table(
+            schema="main",
+            table_name="repositories",
+        )
+
+        with extractor._connection.engine.connect() as connection:
+            batches = list(
+                extractor._iter_batches(
+                    connection=connection,
+                    table=table,
+                    batch_size=2,
+                )
+            )
+
+        assert [len(batch) for batch in batches] == [2, 2, 1]
+
+    def test_closes_result_after_fetching(self, extractor):
+        table = extractor._get_table(
+            schema="main",
+            table_name="repositories",
+        )
+        result = MagicMock()
+        result.mappings.return_value.fetchmany.side_effect = [
+            [{"id": 1, "name": "repo-1"}],
+            [],
+        ]
+
+        mock_connection = MagicMock()
+        mock_connection.execution_options.return_value = (
+            mock_connection
+        )
+        mock_connection.execute.return_value = result
+
+        # table = MagicMock()
+
+        batches = list(
+            extractor._iter_batches(
+                connection=mock_connection,
+                table=table,
+                batch_size=10,
+            )
+        )
+
+        assert len(batches) == 1
+        result.close.assert_called_once()
+
+    def test_closes_result_when_fetching_fails(self, extractor):
+        table = extractor._get_table(
+            schema="main",
+            table_name="repositories",
+        )
+
+        result = MagicMock()
+        result.mappings.return_value.fetchmany.side_effect = (
+            SQLAlchemyError("Fetch failure")
+        )
+
+        mock_connection = MagicMock()
+        mock_connection.execution_options.return_value = (
+            mock_connection
+        )
+        mock_connection.execute.return_value = result
+
+        with pytest.raises(
+            SQLAlchemyError,
+            match="Fetch failure",
+        ):
+            list(
+                extractor._iter_batches(
+                    connection=mock_connection,
+                    table=table,
+                    batch_size=10,
+                )
+            )
+
+        result.close.assert_called_once()
+
+
+# ------------------------------------------------------------------
+# Specialized extractors
+# ------------------------------------------------------------------
+
+
+class TestSpecializedExtractors:
+    """Tests for repository and user extractors."""
+
+    def test_repository_extractor_configuration(
+        self,
+        connection,
+    ):
+        extractor = RepositoryExtractor(
+            connection=connection,
+        )
+
+        assert extractor.ENTITY_LABEL == "repository"
+
+    def test_user_extractor_configuration(
+        self,
+        connection,
+    ):
+        extractor = UserExtractor(
+            connection=connection,
+        )
+
+        assert extractor.ENTITY_LABEL == "user"
+
+    def test_repository_extractor_accepts_custom_tables(
+        self,
+        connection,
+    ):
+        extractor = RepositoryExtractor(
+            connection=connection,
+            tables=["repositories"],
+            batch_size=50,
+        )
+
+        assert extractor._tables == frozenset(
+            {"repositories"}
+        )
+        assert extractor._batch_size == 50
+
+    def test_user_extractor_accepts_custom_tables(
+        self,
+        connection,
+    ):
+        extractor = UserExtractor(
+            connection=connection,
+            tables=["users"],
+            batch_size=25,
+        )
+
+        assert extractor._tables == frozenset({"users"})
+        assert extractor._batch_size == 25
