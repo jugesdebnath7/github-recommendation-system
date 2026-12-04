@@ -17,9 +17,9 @@ from github_recommender.data.extractor import (
     RepositoryExtractor,
     UserExtractor,
 )
-from github_recommender.data.validator import Validator
-from github_recommender.data.cleaner import Cleaner
-from github_recommender.data.normalizer import Normalizer
+from github_recommender.data.validator import DataValidator
+from github_recommender.data.cleaner import DataCleaner
+from github_recommender.data.normalizer import DataNormalizer
 
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ class DataPreprocessor:
         self._validator = DataValidator()
         self._cleaner = DataCleaner()
         self._normalizer = DataNormalizer()
-        
+
     @staticmethod
     def _validate_schema(schema: str, parameter_name: str) -> None:
         """Validate a database schema name."""
