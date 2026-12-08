@@ -1,11 +1,10 @@
 # src/github_recommender/data/preprocessor.py
 
-
 """
-Preprocessing orchestration for GitHub repository and user data.
+Data preprocessing orchestration for GitHub repository and user data.
 
-Coordinates extraction, validation, cleaning, and normalization
-before passing data to the feature engineering stage.
+Coordinates data extraction from the production database and
+organizes the extracted records for downstream training guardrails.
 """
 
 from __future__ import annotations
@@ -17,9 +16,6 @@ from github_recommender.data.extractor import (
     RepositoryExtractor,
     UserExtractor,
 )
-from github_recommender.data.validator import DataValidator
-from github_recommender.data.cleaner import DataCleaner
-from github_recommender.data.normalizer import DataNormalizer
 
 
 logger = logging.getLogger(__name__)
@@ -28,44 +24,72 @@ logger = logging.getLogger(__name__)
 Record: TypeAlias = dict[str, Any]
 ExtractedData: TypeAlias = dict[str, list[Record]]
 
-SchemaData: TypeAlias = dict[str, ExtractedData]
-PreprocessingResult: TypeAlias = dict[str, SchemaData]
+PreprocessingResult: TypeAlias = dict[str, ExtractedData]
 
 
 class DataPreprocessor:
-    """Coordinate data extraction and preprocessing."""
+    """Coordinate extraction and organization of production data."""
 
     def __init__(
         self,
         repository_extractor: RepositoryExtractor,
         user_extractor: UserExtractor,
     ) -> None:
+        """Initialize the data preprocessor.
+
+        Args:
+            repository_extractor: Extracts repository records.
+            user_extractor: Extracts user records.
+        """
         self._repository_extractor = repository_extractor
         self._user_extractor = user_extractor
 
-        # Reusable, stateless processing components.
-        self._validator = DataValidator()
-        self._cleaner = DataCleaner()
-        self._normalizer = DataNormalizer()
-
     @staticmethod
-    def _validate_schema(schema: str, parameter_name: str) -> None:
-        """Validate a database schema name."""
+    def _validate_schema(
+        schema: str,
+        parameter_name: str,
+    ) -> None:
+        """Validate the production database schema name.
+
+        Args:
+            schema: Database schema name.
+            parameter_name: Name of the parameter being validated.
+
+        Raises:
+            ValueError: If the schema name is empty or contains
+                leading or trailing whitespace.
+        """
         if not isinstance(schema, str) or not schema.strip():
             raise ValueError(
                 f"{parameter_name} must be a non-empty string."
             )
 
+        if schema != schema.strip():
+            raise ValueError(
+                f"{parameter_name} must not contain "
+                "leading or trailing whitespace."
+            )
+
     @staticmethod
     def _count_records(data: ExtractedData) -> int:
         """Count records across all extracted tables."""
-        return sum(len(records) for records in data.values())
+        return sum(
+            len(records)
+            for records in data.values()
+        )
 
     def _extract(
         self,
         schema: str,
-    ) -> tuple[ExtractedData, ExtractedData]:
-        """Extract repository and user records from a schema."""
+    ) -> PreprocessingResult:
+        """Extract repository and user data from a schema.
+
+        Args:
+            schema: Production database schema name.
+
+        Returns:
+            Extracted repository and user data.
+        """
         logger.info(
             "Extracting repository and user data from '%s'.",
             schema,
@@ -87,46 +111,6 @@ class DataPreprocessor:
             schema,
         )
 
-        return repository_data, user_data
-
-    def _preprocess_schema(self, schema: str) -> SchemaData:
-        """Run the complete preprocessing workflow for one schema."""
-
-        # 1. Extract
-        repository_data, user_data = self._extract(schema)
-
-        # 2. Validate
-        logger.info("Validating data from '%s'.", schema)
-
-        self._validator.validate(
-            repository_data,
-            user_data,
-        )
-
-        # 3. Clean
-        logger.info("Cleaning data from '%s'.", schema)
-
-        repository_data, user_data = self._cleaner.clean(
-            repository_data,
-            user_data,
-        )
-
-        # 4. Normalize
-        logger.info("Normalizing data from '%s'.", schema)
-
-        repository_data, user_data = self._normalizer.normalize(
-            repository_data,
-            user_data,
-        )
-
-        logger.info(
-            "Preprocessing completed for '%s'. "
-            "Repositories: %d. Users: %d.",
-            schema,
-            self._count_records(repository_data),
-            self._count_records(user_data),
-        )
-
         return {
             "repositories": repository_data,
             "users": user_data,
@@ -134,48 +118,45 @@ class DataPreprocessor:
 
     def preprocess_data(
         self,
-        staging_schema: str = "staging",
-        curated_schema: str = "curated",
+        production_schema: str = "production",
     ) -> PreprocessingResult:
-        """Extract and preprocess repository and user data.
-
-        Each schema is processed independently.
+        """Extract and organize production data.
 
         Args:
-            staging_schema: Schema containing staging records.
-            curated_schema: Schema containing curated records.
+            production_schema: Database schema containing
+                production repository and user records.
 
         Returns:
-            Processed repository and user data organized by schema.
+            Extracted repository and user data organized by
+            entity type.
 
         Raises:
-            ValueError: If either schema name is invalid.
-            Exception: If extraction or preprocessing fails.
+            ValueError: If the production schema name is invalid.
+            Exception: If data extraction fails.
         """
-        self._validate_schema(staging_schema, "staging_schema")
-        self._validate_schema(curated_schema, "curated_schema")
+        self._validate_schema(
+            production_schema,
+            "production_schema",
+        )
 
-        logger.info("Starting data preprocessing.")
+        logger.info(
+            "Starting production data preprocessing."
+        )
 
         try:
-            results: PreprocessingResult = {}
-
-            results["staging"] = self._preprocess_schema(
-                staging_schema,
-            )
-
-            results["curated"] = self._preprocess_schema(
-                curated_schema,
+            result = self._extract(
+                production_schema,
             )
 
         except Exception:
             logger.exception(
-                "Data preprocessing failed for schemas '%s' and '%s'.",
-                staging_schema,
-                curated_schema,
+                "Production data extraction failed for schema '%s'.",
+                production_schema,
             )
             raise
 
-        logger.info("Data preprocessing completed successfully.")
+        logger.info(
+            "Production data preprocessing completed successfully."
+        )
 
-        return results
+        return result
